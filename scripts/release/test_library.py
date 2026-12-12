@@ -208,7 +208,7 @@ class PhaseDetection(unittest.TestCase):
         text = library.render_next(lib(), steps)
         self.assertIn("[ready] nuget-policy", text)
         self.assertIn("[ready] npm-first", text)
-        self.assertIn("npm trust github @wow-two-beta/fe-identity --file publish-packages.yml "
+        self.assertIn("npm trust github @wod-sdk-beta/fe-identity --file publish-packages.yml "
                       "--repo wow-two-sdk-beta/wow-two-sdk-beta.identity --allow-publish", text)
 
     def test_confirmed_policy_arms_and_dispatches_once(self):
@@ -432,7 +432,7 @@ class Probes(unittest.TestCase):
     def test_inputs_default_from_the_repo_name(self):
         example = library.Library("wow-two-sdk-beta.example-lib")
         self.assertEqual((example.brand, example.slug, example.product), ("ExampleLib", "example-lib", "examplelib"))
-        self.assertEqual(example.fe_package, "@wow-two-beta/fe-example-lib")
+        self.assertEqual(example.fe_package, "@wod-sdk-beta/fe-example-lib")
         self.assertEqual(example.problems(), [])
         self.assertTrue(library.Library("identity", "identity").problems())
 
@@ -505,13 +505,13 @@ class LocalWrites(unittest.TestCase):
         (repo / ".git").mkdir(parents=True)
         (repo / "Directory.Packages.props").write_text(
             "<Project>\n  <PropertyGroup><IdentitySdkVersion>10.0.0-beta</IdentitySdkVersion></PropertyGroup>\n"
-            '  <ItemGroup><PackageVersion Include="WoW2.Sdk.Beta.Be.Identity.Client" Version="10.0.0-beta" />\n'
-            '  <PackageVersion Include="WoW2.Sdk.Beta.Be.Identity.Module" Version="$(IdentitySdkVersion)" />'
+            '  <ItemGroup><PackageVersion Include="WoD.Sdk.Beta.Be.Identity.Client" Version="10.0.0-beta" />\n'
+            '  <PackageVersion Include="WoD.Sdk.Beta.Be.Identity.Module" Version="$(IdentitySdkVersion)" />'
             "</ItemGroup>\n</Project>\n")
-        (repo / "package.json").write_text('{"dependencies": {"@wow-two-beta/fe-identity": "^0.0.2"}}\n')
+        (repo / "package.json").write_text('{"dependencies": {"@wod-sdk-beta/fe-identity": "^0.0.2"}}\n')
         own = lib(root=self.tmp).path
         own.mkdir(parents=True)
-        (own / "package.json").write_text('{"dependencies": {"@wow-two-beta/fe-identity": "workspace:*"}}\n')
+        (own / "package.json").write_text('{"dependencies": {"@wod-sdk-beta/fe-identity": "workspace:*"}}\n')
         target = lib(root=self.tmp)
         pins = library.find_consumers(target)
         self.assertEqual(sorted(p.kind for p in pins), ["npm", "package", "property"])
@@ -520,9 +520,9 @@ class LocalWrites(unittest.TestCase):
         self.assertEqual(len(changed), 2)
         props = (repo / "Directory.Packages.props").read_text()
         self.assertIn("<IdentitySdkVersion>10.0.1-beta</IdentitySdkVersion>", props)
-        self.assertIn('Include="WoW2.Sdk.Beta.Be.Identity.Client" Version="10.0.1-beta"', props)
+        self.assertIn('Include="WoD.Sdk.Beta.Be.Identity.Client" Version="10.0.1-beta"', props)
         self.assertIn('Version="$(IdentitySdkVersion)"', props)
-        self.assertIn('"@wow-two-beta/fe-identity": "^0.0.3"', (repo / "package.json").read_text())
+        self.assertIn('"@wod-sdk-beta/fe-identity": "^0.0.3"', (repo / "package.json").read_text())
 
 
 if __name__ == "__main__":
