@@ -299,7 +299,8 @@ repo, and SCFD keeps using them).
   family version, or `<id>@<version>` pairs) releases nothing and unlists those versions with the trusted-publishing
   key; the nuget.org policy carries the unlist scope beside push. The core SDK's `publish.yml` takes the same input.
 - must not create a GitHub Release for a `be-v` or `fe-v` tag.
-- must publish packages only from `publish-packages.yml`, by registry trusted publishing; the repo stores no token.
+- must publish packages only from `publish-packages.yml`, to GitHub Packages only
+  ([package sources](../packages/package-sources.md)); the repo stores no token.
 - must keep each publish job disarmed until its registry trusts `publish-packages.yml`.
 - must scaffold a domain repo from `wow-two-sdk-beta.domain-template` with `create-repo SHAPE=domain`.
 - must create a domain repo and carry it to its first releases with the `create-library` skill:

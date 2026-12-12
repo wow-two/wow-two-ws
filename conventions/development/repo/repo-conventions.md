@@ -52,6 +52,14 @@ Repo shape by archetype — product / venture (both stacks, one repo) vs SDK / l
 
 ---
 
+## Packages
+
+| File | Covers |
+|---|---|
+| [packages/package-sources.md](packages/package-sources.md) | Publish and restore sources — Actions-only publish, GitHub Packages the only wod registry, restore mapping, tokens |
+
+---
+
 ## Tech stack
 
 > The default stack for wow-two product / venture repos; an SDK repo runs the same floor. Code-style per layer: [../backend/](../backend/) · [../frontend/](../frontend/).
@@ -60,7 +68,7 @@ Repo shape by archetype — product / venture (both stacks, one repo) vs SDK / l
 - **Frontend** — [frontend standard](#frontend-standard).
 - **Beta SDKs** — consume these first; build-locally-then-migrate if a capability is missing.
   - frontend package and framework selection → [frontend standard](#frontend-standard).
-  - be sdk `WoW2.Sdk.Beta.Be` (nuget.org; namespace `WoW.Two.Sdk.Beta.Be`) — hosting, observability, mediator, data.
+  - be sdk `WoW2.Sdk.Beta.Be` (GitHub Packages -> [package sources](packages/package-sources.md); namespace `WoW.Two.Sdk.Beta.Be`) — hosting, observability, mediator, data.
 
 ---
 
