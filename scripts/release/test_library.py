@@ -5,13 +5,15 @@ edits and the consumer repin. Nothing here touches GitHub, a registry, the hub's
 """
 import importlib.util
 import io
+import json
 import re
 import urllib.error
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -37,7 +39,7 @@ def fresh(**over):
     base = dict(tools_missing=[], account_ok=True, template_ok=True, scaffold_into=True,
                 flags={"commit": True, "push": True, "source": "folder workbench/wow-two-sdk-beta/*"},
                 hub_flags={"commit": True, "push": True, "source": "override"},
-                author=library.EXPECTED_EMAIL, npm_version=(11, 15, 0), folder="missing", repo_exists=False,
+                author=library.EXPECTED_EMAIL, folder="missing", repo_exists=False,
                 org_apps=["wheelhouse-max"], nuget_versions=[], npm_versions=[], registry_fresh=True,
                 platform_row="none")
     base.update(over)
@@ -165,7 +167,7 @@ class PhaseDetection(unittest.TestCase):
                       "--accept-visibility-change-consequences", by["public"].hand[0])
         self.assertEqual(by["ruleset"].status, "pending")
         self.assertEqual(by["content"].status, "pending")
-        self.assertEqual(by["nuget-policy"].status, "pending")
+        self.assertEqual(by["arm"].status, "pending")
 
     def test_public_repo_without_ruleset_applies_it(self):
         by, steps = plan(registered(rulesets=[]))
@@ -192,42 +194,51 @@ class PhaseDetection(unittest.TestCase):
         by, _ = plan(registered(sample_content=True))
         self.assertEqual(by["content"].status, "waiting")
         self.assertIn("Greetings sample", by["content"].note)
-        self.assertEqual(by["nuget-policy"].status, "pending")
+        self.assertEqual(by["arm"].status, "pending")
         by, _ = plan(registered(sample_content=True), publish=True)
         self.assertEqual(by["content"].status, "done")
 
-    def test_packages_not_published_hands_over_the_registry_steps(self):
+    def test_packages_not_published_hands_over_the_arming(self):
         by, steps = plan(registered())
         self.assertEqual(by["content"].status, "done")
-        self.assertEqual(by["nuget-policy"].status, "consent")
-        self.assertEqual(by["npm-first"].status, "hand")
-        self.assertEqual(by["arm"].status, "pending")
+        self.assertEqual(by["arm"].status, "hand")
+        self.assertEqual(by["arm"].owner, "developer")
         self.assertEqual(by["be-published"].status, "pending")
+        self.assertEqual(by["fe-published"].status, "pending")
         # the next agent work is the Wheelhouse catalog flip, since the image and the App are there
         self.assertEqual(library.next_phase(steps)[0], 6)
         text = library.render_next(lib(), steps)
-        self.assertIn("[ready] nuget-policy", text)
-        self.assertIn("[ready] npm-first", text)
-        self.assertIn("npm trust github @wod-sdk-beta/fe-identity --file publish-packages.yml "
+        self.assertIn("[ready] arm", text)
+        # no registry policy and no manual first version: the first CI publish creates each package
+        self.assertNotIn("npm trust github @wod-sdk-beta/fe-identity --file publish-packages.yml "
                       "--repo wow-two-sdk-beta/wow-two-sdk-beta.identity --allow-publish", text)
 
-    def test_confirmed_policy_arms_and_dispatches_once(self):
+    def test_arming_publish_is_the_developers_command(self):
         by, steps = plan(registered(deploy_origin="wheelhouse", deploy_head="wheelhouse",
-                                    deploy_worktree="wheelhouse"), confirmed=["nuget-policy"])
-        self.assertEqual(by["arm"].status, "next")
-        self.assertEqual(library.next_phase(steps)[0], 4)
-        self.assertEqual(chain_ids(steps), ["arm", "be-published"])
+                                    deploy_worktree="wheelhouse"))
+        self.assertEqual(by["arm"].status, "hand")
+        self.assertEqual(by["arm"].commands, [])  # the agent never sets the variable
+        self.assertEqual(library.next_phase(steps), (None, []))
         text = library.render_next(lib(), steps)
-        self.assertEqual(text.count("workflow run publish-packages.yml"), 1)
+        self.assertIn("[ready] arm", text)
         self.assertIn(GH + "variable set PUBLISH_PACKAGES --body true -R wow-two-sdk-beta/wow-two-sdk-beta.identity",
                       text)
 
+    def test_armed_publish_dispatches_once(self):
+        by, steps = plan(registered(publish_var="true", deploy_origin="wheelhouse", deploy_head="wheelhouse",
+                                    deploy_worktree="wheelhouse"))
+        self.assertEqual(by["arm"].status, "done")
+        self.assertEqual(library.next_phase(steps)[0], 4)
+        self.assertEqual(chain_ids(steps), ["be-published", "fe-published"])
+        text = library.render_next(lib(), steps)
+        self.assertEqual(text.count("workflow run publish-packages.yml"), 1)
+
     def test_running_and_failed_publish_runs(self):
         state = registered(publish_var="true", packages_run=library.Run("in_progress", "", "https://run/1"))
-        by, _ = plan(state, confirmed=["nuget-policy"])
+        by, _ = plan(state)
         self.assertEqual(by["be-published"].status, "waiting")
         state = registered(publish_var="true", packages_run=library.Run("completed", "failure", "https://run/2"))
-        by, _ = plan(state, confirmed=["nuget-policy"])
+        by, _ = plan(state)
         self.assertEqual(by["be-published"].status, "blocked")
 
     def test_published_family_with_a_stale_consumer_prints_the_repin(self):
@@ -298,18 +309,65 @@ class PhaseDetection(unittest.TestCase):
         self.assertEqual(by["create"].status, "unknown")
         self.assertEqual(by["clone"].status, "pending")
 
+    def test_registry_phase_is_github_packages_only(self):
+        for make in (pushed, registered, lambda: registered(publish_var="true")):
+            by, steps = plan(make())
+            self.assertEqual([s.id for s in steps if s.phase == 4],
+                             ["content", "arm", "be-published", "fe-published"])
+            self.assertEqual(by["fe-published"].needs, ("arm",))
+            self.assertIn("GitHub Packages", by["be-published"].title)
+            everything = "\n".join(f"{s.title} {s.note} " + " ".join(s.commands + s.edits + s.hand) for s in steps)
+            self.assertNotRegex(everything + library.render_next(lib(), steps),
+                                r"nuget\.org|npmjs|npm trust|npm publish|trusted.publish|nuget-policy|npm-first")
+
+    def test_arm_waits_for_the_content_gate_and_reads_the_variable(self):
+        by, _ = plan(registered(sample_content=True))
+        self.assertEqual(by["arm"].status, "pending")
+        by, _ = plan(registered(publish_var=None))
+        self.assertEqual(by["arm"].status, "unknown")
+        by, _ = plan(registered(publish_var="true"))
+        self.assertEqual(by["arm"].status, "done")
+        self.assertEqual([by[i].status for i in ("be-published", "fe-published")], ["next", "next"])
+
+    def test_published_versions_come_from_github_packages(self):
+        by, _ = plan(registered(publish_var="true", nuget_versions=[], npm_versions=["0.0.3"], fe_tags=["0.0.3"]))
+        self.assertEqual(by["be-published"].status, "next")
+        self.assertEqual(by["fe-published"].status, "done")
+        by, _ = plan(registered(publish_var="true", nuget_versions=["10.0.0-beta"]))
+        self.assertEqual(by["be-published"].status, "done")
+        by, _ = plan(registered(publish_var="true", nuget_versions=None))
+        self.assertEqual(by["be-published"].status, "unknown")  # an unreadable probe never reads as unpublished
+
+    def test_retired_confirmed_key_is_ignored(self):
+        by, _ = plan(registered(), confirmed=["nuget-policy"])
+        self.assertEqual(by["arm"].status, "hand")
+        self.assertNotIn("nuget-policy", by)
+
+    def test_retired_confirmed_key_warns_on_the_command_line(self):
+        argv = ["plan", lib().repo, "--org", lib().org, "--brand", "Identity", "--offline"]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(library.Probe, "collect", return_value=registered()), \
+                redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(library.main(argv + ["--confirmed", "nuget-policy,secrets"]), 0)
+        self.assertIn("ignoring --confirmed nuget-policy", err.getvalue())
+        self.assertNotIn("nuget-policy", out.getvalue())
+        with mock.patch.object(library.Probe, "collect", return_value=registered()), \
+                redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(library.main(argv + ["--confirmed", "bogus"]), 2)  # an unknown key still stops
+
 
 class CommandForms(unittest.TestCase):
     """Every printed write keeps the guard's forms: named gh account, plain named-remote pushes, no banned verb."""
 
-    STATES = (fresh, created, cloned, scaffolded, pushed, registered)
+    STATES = (fresh, created, cloned, scaffolded, pushed, registered, lambda: registered(publish_var="true"))
 
     def every_command(self):
         for make in self.STATES:
-            for confirmed in ([], ["nuget-policy"]):
+            for confirmed in ([], ["wheelhouse", "secrets"]):
                 _, steps = plan(make(), confirmed=confirmed)
                 for step in steps:
                     yield from step.commands
+                    yield from (line[len("in Warp: "):] for line in step.hand if line.startswith("in Warp: "))
 
     def test_gh_names_the_account(self):
         for command in self.every_command():
@@ -435,6 +493,98 @@ class Probes(unittest.TestCase):
         self.assertEqual(example.fe_package, "@wod-sdk-beta/fe-example-lib")
         self.assertEqual(example.problems(), [])
         self.assertTrue(library.Library("identity", "identity").problems())
+
+
+class GitHubPackagesProbe(unittest.TestCase):
+    """Published versions are read from GitHub Packages through `gh api`; nothing contacts nuget.org or npmjs."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.target = lib(root=self.tmp)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def fake_run(self, answers):
+        """A Probe.run stand-in: `gh auth token` answers a dummy, `gh api <path>` answers the first marker found in the
+        path (a body, or an HTTP code for a failure) and 404 otherwise; every other command reads as unavailable."""
+        calls = []
+
+        def run(args, timeout=library.TIMEOUT, env=None, cwd=None):
+            args = [str(a) for a in args]
+            calls.append(args)
+            if args[:3] == ["gh", "auth", "token"]:
+                return subprocess.CompletedProcess(args, 0, "not-a-token\n", "")
+            if args[:2] == ["gh", "api"]:
+                for marker, answer in answers.items():
+                    if marker in args[2]:
+                        if isinstance(answer, int):
+                            return subprocess.CompletedProcess(args, 1, "", f"gh: failed (HTTP {answer})")
+                        return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+                return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+            return None
+
+        return run, calls
+
+    def test_versions_parse_oldest_first_and_skip_junk(self):
+        body = [{"id": 3, "name": "10.0.10-beta"}, {"id": 2, "name": "10.0.2-beta"}, {"id": 1, "name": "10.0.2-alpha"},
+                {"id": 9}, "junk"]
+        self.assertEqual(library.versions_of(body), ["10.0.2-alpha", "10.0.2-beta", "10.0.10-beta"])
+        self.assertEqual(library.versions_of(None), [])
+        self.assertEqual(library.versions_of({"message": "Not Found"}), [])
+
+    def test_probe_reads_the_org_package_versions(self):
+        target = self.target
+        family = target.nuget_ids[0]
+        run, calls = self.fake_run({f"/packages/nuget/{family}/versions": [{"name": "10.0.1-beta"},
+                                                                          {"name": "10.0.0-beta"}],
+                                    f"/packages/npm/{target.fe_name}/versions": 404})
+        probe = library.Probe(target)
+        probe.token = "not-a-token"
+        with mock.patch.object(probe, "run", run):
+            self.assertEqual(probe.package_versions("nuget", family), ["10.0.0-beta", "10.0.1-beta"])
+            self.assertEqual(probe.package_versions("npm", target.fe_name), [])  # not created yet
+        self.assertEqual([c[2] for c in calls],
+                         [f"orgs/{target.owner}/packages/nuget/{family}/versions?per_page=100",
+                          f"orgs/{target.owner}/packages/npm/{target.fe_name}/versions?per_page=100"])
+        self.assertEqual(target.fe_name, "fe-identity")  # the API takes the npm name without its scope
+
+    def test_unreadable_probe_is_unknown_not_empty(self):
+        probe = library.Probe(self.target)
+        probe.token = "not-a-token"
+        for code in (401, 403, 500):
+            run, _ = self.fake_run({"/versions": code})
+            with mock.patch.object(probe, "run", run):
+                self.assertIsNone(probe.package_versions("nuget", "Any.Package"), code)
+        probe = library.Probe(self.target)  # no token: the account probe has not run
+        run, calls = self.fake_run({})
+        with mock.patch.object(probe, "run", run):
+            self.assertIsNone(probe.package_versions("nuget", "Any.Package"))
+        self.assertEqual(calls, [])
+
+    def test_collect_reads_github_packages_and_never_the_public_registries(self):
+        family = self.target.nuget_ids[0]
+        run, calls = self.fake_run({f"/packages/nuget/{family}/versions": [{"name": "10.0.0-beta"}],
+                                    f"/packages/npm/{self.target.fe_name}/versions": 404})
+        probe = library.Probe(self.target)
+        with mock.patch.object(probe, "run", run), \
+                mock.patch.object(library.shutil, "which", return_value="/usr/bin/true"), \
+                mock.patch.object(library.urllib.request, "urlopen", side_effect=AssertionError("network")) as opened:
+            st = probe.collect()
+        self.assertEqual((st.nuget_versions, st.npm_versions), (["10.0.0-beta"], []))
+        opened.assert_not_called()
+        self.assertTrue([c for c in calls if c[:2] == ["gh", "api"] and "/packages/" in c[2]])
+
+    def test_offline_skips_the_package_probes(self):
+        probe = library.Probe(self.target, offline=True)
+        run, calls = self.fake_run({})
+        with mock.patch.object(probe, "run", run), \
+                mock.patch.object(library.shutil, "which", return_value="/usr/bin/true"), \
+                mock.patch.object(library.urllib.request, "urlopen", side_effect=AssertionError("network")) as opened:
+            st = probe.collect()
+        self.assertEqual((st.nuget_versions, st.npm_versions), (None, None))
+        opened.assert_not_called()
+        self.assertEqual([c for c in calls if c[0] == "gh"], [])
 
 
 CATALOG = """catalog: 1

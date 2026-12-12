@@ -3,11 +3,11 @@
 hub registration and consumer re-pins. Design: ideas/identity-analysis-2026-10/t9-release-automation.md (§ 4 phases);
 skill: .claude/skills/create-library/SKILL.md.
 
-The script only reads. It probes the local folder, GitHub (`gh api` GETs), nuget.org, npm and the hub, shows each phase
-as done, next or blocked, and prints the next phase's exact commands. It makes no GitHub, registry, commit or push
-write: the agent runs each printed command as its own Bash call, so the git guard judges every write. `apply-local`
-and `repin` write local files only (the hub catalog entry, consumer pins). State comes from the probes, never from a
-state file, so a re-run resumes at the first unfinished step.
+The script only reads. It probes the local folder, GitHub (`gh api` GETs, package versions included) and the hub, shows
+each phase as done, next or blocked, and prints the next phase's exact commands. It makes no GitHub, registry, commit
+or push write: the agent runs each printed command as its own Bash call, so the git guard judges every write.
+`apply-local` and `repin` write local files only (the hub catalog entry, consumer pins). State comes from the probes,
+never from a state file, so a re-run resumes at the first unfinished step.
 
 Usage (python3 -I, stdlib only):
   library.py plan   <repo> [options]       status by phase, the next phase's commands, the hand-step checklist (default)
@@ -20,8 +20,12 @@ Usage (python3 -I, stdlib only):
 Inputs: <repo> as wow-two-sdk-beta.identity; --brand the PascalCase domain (default: the repo's last segment);
 --org the workbench folder and GitHub owner (default wow-two-sdk-beta); --slug and --product as scaffold.sh's SLUG and
 PRODUCT; --core-version and --fe-version pass to scaffold.sh.
-Steps no probe can see take --confirmed nuget-policy,wheelhouse,secrets once checked; --publish opens the registry
-phase while the packages still hold the template's Greetings sample; --offline skips network probes.
+Packages publish only from GitHub Actions to GitHub Packages (conventions/development/repo/packages/package-sources.md):
+the first version creates each package, no registry policy is needed, and the developer arms the workflow with the repo
+variable PUBLISH_PACKAGES=true. Nothing goes to nuget.org or npmjs.
+Steps no probe can see take --confirmed wheelhouse,secrets once checked (the retired nuget-policy is ignored with a
+warning); --publish opens the registry phase while the packages still hold the template's Greetings sample; --offline
+skips network probes.
 """
 import argparse
 import importlib.util
@@ -51,13 +55,12 @@ DEFAULT_ORG = "wow-two-sdk-beta"
 ACCOUNT = "sulton-max"                          # personal git rule: every folder outside the EPAM ones
 EXPECTED_EMAIL = "sultonbek.rakhimov@gmail.com"  # the commit identity those folders resolve to
 PARTS = ("Domain", "Abstractions", "Module", "Client", "Testing")
-FIRST_FE_VERSION = "0.0.1"
-NPM_TRUST_MIN = (11, 15, 0)
 TOOLS = ("git", "gh", "dotnet", "node", "pnpm", "npm")
 REQUIRED_PLACEHOLDERS = ("{{ONE_LINE_WHAT_THIS_IS}}", "{{PLACEHOLDER}}")
 HUB_PATHS = ("catalog.yml", ".claude/repo-registry.md", "scripts/active.sh",
              "conventions/deployment/hosting/ports.md", "docs/platform-apps.md")
-CONFIRMABLE = ("nuget-policy", "wheelhouse", "secrets")
+CONFIRMABLE = ("wheelhouse", "secrets")
+RETIRED_CONFIRMED = ("nuget-policy",)           # the nuget.org policy step is gone: GitHub Packages needs no policy
 HUB_INDEX_RULE = ("the hub is a shared tree: when `git diff --cached` lists a path beyond these, or a path holds another "
                   "lane's hunk, stop and ask before the commit")
 WHEELHOUSE_APP = "wheelhouse-max"
@@ -133,6 +136,11 @@ class Library:
         return f"@wod-sdk-beta/fe-{self.slug}"
 
     @property
+    def fe_name(self):
+        """The npm package's name in the GitHub Packages API: the scope is the owner, so the name carries none."""
+        return f"fe-{self.slug}"
+
+    @property
     def fe_dir(self):
         return self.frontend / "packages" / f"fe-{self.slug}"
 
@@ -152,10 +160,6 @@ class Library:
     @property
     def pin_property(self):
         return f"{self.brand}SdkVersion"
-
-    @property
-    def tarball(self):
-        return self.path / f"fe-{self.slug}-{FIRST_FE_VERSION}.tgz"
 
     def problems(self):
         out = []
@@ -219,7 +223,6 @@ class State:
     flags: object = None             # {"commit": bool, "push": bool, "source": str}
     hub_flags: object = None
     author: object = None            # the commit email the folder resolves to
-    npm_version: object = None       # the local npm version, as a tuple
     # local folder
     folder: str = "missing"          # missing · empty · empty-clone · clone · foreign
     origin: object = None
@@ -255,7 +258,7 @@ class State:
     deploy_head: str = ""
     deploy_origin: str = ""
     platform_row: str = "none"       # none · named · unnamed
-    # registries
+    # registries: GitHub Packages versions of the family's first package and of the npm package; [] unpublished
     nuget_versions: object = None
     npm_versions: object = None
     # consumers
@@ -272,6 +275,11 @@ def vkey(version):
 
 def newest(versions):
     return max(versions, key=vkey) if versions else ""
+
+
+def versions_of(body):
+    """The versions in a GitHub Packages `.../versions` answer, oldest first: each entry's `name` is the version."""
+    return sorted((v["name"] for v in body or [] if isinstance(v, dict) and v.get("name")), key=vkey)
 
 
 # ------------------------------------------------------------------------------------------------------------ probes
@@ -431,7 +439,7 @@ def repo_root(file):
 
 
 class Probe:
-    """Collects a State. Reads only: local files, read-only git, `gh api` GETs, nuget.org and npm GETs."""
+    """Collects a State. Reads only: local files, read-only git, `gh api` GETs and an anonymous ghcr.io token request."""
 
     def __init__(self, lib, offline=False):
         self.lib = lib
@@ -469,18 +477,6 @@ class Probe:
         match = re.search(r"\(HTTP (\d{3})\)", done.stderr or "")
         code = int(match.group(1)) if match else None
         return (code, None) if code in (404, 409) else (None, None)
-
-    def http_json(self, url, accept="application/json"):
-        if self.offline:
-            return None, None
-        request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "wow2-create-library"})
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-                return 200, json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            return (404, None) if error.code == 404 else (None, None)
-        except (urllib.error.URLError, OSError, ValueError):
-            return None, None
 
     def anonymous_pull(self, image):
         """True when ghcr.io answers an anonymous pull-token request 200, False on 401 / 403, else None. No credentials
@@ -520,6 +516,16 @@ class Probe:
             return None
         return [ref["ref"].rsplit("/", 1)[-1][len(prefix):] for ref in body or [] if ref.get("ref")]
 
+    def package_versions(self, kind, name):
+        """The versions GitHub Packages holds for an org package, read through the named account: [] while the package
+        does not exist (404; the first publish creates it), None when the probe cannot tell (offline, no token, a
+        missing read:packages scope). The newest 100 come back, which is all the plan reads."""
+        code, body = self.gh_get(f"orgs/{self.lib.owner}/packages/{kind}/{urllib.parse.quote(name, safe='')}"
+                                 "/versions?per_page=100")
+        if code == 200:
+            return versions_of(body)
+        return [] if code == 404 else None
+
     # --- collect
 
     def collect(self):
@@ -532,9 +538,6 @@ class Probe:
             st.scaffold_into = "INTO=clone" in scaffold.read_text(encoding="utf-8")
         except OSError:
             st.scaffold_into = False
-        npm = self.run(["npm", "--version"]) if "npm" not in st.tools_missing else None
-        if npm is not None and npm.returncode == 0:
-            st.npm_version = tuple(int(n) for n in re.findall(r"\d+", npm.stdout.strip().splitlines()[-1])[:3])
 
         # the local folder
         st.folder, st.origin = folder_state(lib.path, lib.full)
@@ -595,13 +598,9 @@ class Probe:
             code, body = self.gh_get(f"orgs/{lib.owner}/installations")
             st.org_apps = [i.get("app_slug") for i in (body or {}).get("installations") or []] if code == 200 else None
 
-        # registries
-        code, body = self.http_json(f"https://api.nuget.org/v3-flatcontainer/{lib.nuget_ids[0].lower()}/index.json")
-        st.nuget_versions = (body or {}).get("versions", []) if code == 200 else ([] if code == 404 else None)
-        name = urllib.parse.quote(lib.fe_package, safe="@")
-        code, body = self.http_json(f"https://registry.npmjs.org/{name}", "application/vnd.npm.install-v1+json")
-        st.npm_versions = sorted((body or {}).get("versions", {}), key=vkey) if code == 200 else \
-            ([] if code == 404 else None)
+        # registries: GitHub Packages only, read through the same account (nothing is mirrored to nuget.org or npmjs)
+        st.nuget_versions = self.package_versions("nuget", lib.nuget_ids[0])
+        st.npm_versions = self.package_versions("npm", lib.fe_name)
 
         # the hub
         try:
@@ -816,7 +815,7 @@ def evaluate(lib, st, confirmed=(), publish=False):
 
     # a public surface is the developer's call: one command, after the repo holds the scaffold
     public = add(Step("public", 2, f"make {lib.full} public", "developer", needs=("push",),
-                      unblocks="the main ruleset; the registries (npm provenance needs a public source repo)"))
+                      unblocks="the main ruleset; the registry phase"))
     if st.visibility == "public":
         public.status = "done"
     elif st.repo_exists and st.visibility is None:
@@ -877,7 +876,10 @@ def evaluate(lib, st, confirmed=(), publish=False):
     hub_push.commands = [f"git -C {q(hub)} push origin main"]
     hub_push.hand = ["hub push flag OFF: push wow-two-ws main in GitKraken"]
 
-    # 4 · Registries — opens with the first real slice; nothing published carries the template's sample
+    # 4 · Registries — opens with the first real slice; nothing published carries the template's sample. GitHub
+    # Packages is the only registry (package-sources.md): Actions publishes with GITHUB_TOKEN and the first version
+    # creates each package, so there is no registry policy or first manual publish; the repo variable
+    # PUBLISH_PACKAGES is the switch
     published = bool(st.nuget_versions) or bool(st.npm_versions)
     content = add(Step("content", 4, "packages hold the first real slice", "gate",
                        needs=("scaffold", "push", "public")))
@@ -889,45 +891,13 @@ def evaluate(lib, st, confirmed=(), publish=False):
         content.note = ("the packages still hold the template's Greetings sample and no placeholder ships (T9 § 4): "
                         "land the first real slice, or pass --publish")
 
-    nuget = add(Step("nuget-policy", 4, "nuget.org trusted-publishing policy for publish-packages.yml", "consent",
-                     needs=("content",), unblocks="arming PUBLISH_PACKAGES; the be job's first publish"))
-    if "nuget-policy" in confirmed or st.nuget_versions:
-        nuget.status = "done"
-    nuget.hand = [
-        "your chat yes, then the agent fills the form in the wow2 Chrome profile (or you, in a minute):",
-        f"nuget.org as MaxDev → Trusted Publishing → add: owner {lib.owner}, repository {lib.repo}, "
-        f"workflow publish-packages.yml, no environment; packages {lib.nuget_glob}",
-        "then re-run plan with --confirmed nuget-policy",
-    ]
-
-    npm = add(Step("npm-first", 4, f"first {lib.fe_package} version by hand, then its trusted publisher",
-                   "developer", needs=("content",),
-                   unblocks="the fe job; npm drops a trusted publisher with no publish in 2 days, so dispatch next"))
-    npm.status = tri(st.npm_versions, bool(st.npm_versions))
-    if npm.status == "unknown" and not st.scaffolded:
-        npm.status = "todo"
-    pkg = q(lib.fe_dir)
-    npm.commands = [
-        f"pnpm -C {fe} install --frozen-lockfile",
-        f"npm --prefix {pkg} version {FIRST_FE_VERSION} --no-git-tag-version",
-        f"pnpm -C {fe} --filter {q(lib.fe_package)} build",
-        f"node {q(lib.fe_dir / 'scripts' / 'check-package.mjs')} --output {q(lib.tarball)}",
-        f"npm --prefix {pkg} version 0.0.0 --no-git-tag-version",
-    ]
-    old_npm = st.npm_version is not None and st.npm_version < NPM_TRUST_MIN
-    npm.hand = ([f"npm install -g npm@^{'.'.join(map(str, NPM_TRUST_MIN))}   "
-                 f"(npm {'.'.join(map(str, st.npm_version))} is older than npm trust needs)"] if old_npm else []) + [
-        "npm whoami || npm login --auth-type=web",
-        f"npm publish {q(lib.tarball)} --access public",
-        f"npm trust github {lib.fe_package} --file publish-packages.yml --repo {lib.full} --allow-publish",
-    ]
-
-    arm = add(Step("arm", 4, "PUBLISH_PACKAGES=true", "agent", needs=("nuget-policy",)))
+    arm = add(Step("arm", 4, "PUBLISH_PACKAGES=true: arm publish-packages.yml", "developer", needs=("content",),
+                   unblocks="the be and fe publish jobs; the workflow stays disarmed until the variable is true"))
     if st.publish_var == "true":
         arm.status = "done"
     elif st.repo_exists and st.publish_var is None:
         arm.status = "unknown"
-    arm.commands = [gh(lib, f"variable set PUBLISH_PACKAGES --body true -R {lib.full}")]
+    arm.hand = ["in Warp: " + gh(lib, f"variable set PUBLISH_PACKAGES --body true -R {lib.full}")]
 
     dispatch = [gh(lib, f"workflow run publish-packages.yml -R {lib.full} --ref main"),
                 gh(lib, f"run list -R {lib.full} -w publish-packages.yml -L 1"),
@@ -945,14 +915,14 @@ def evaluate(lib, st, confirmed=(), publish=False):
             step.note = f"the last publish-packages run failed (a tagged number stays burned): {run.url}"
         step.commands = list(dispatch)
 
-    be_pub = add(Step("be-published", 4, f"{lib.nuget_glob} on nuget.org", "agent", needs=("arm",)))
+    be_pub = add(Step("be-published", 4, f"{lib.nuget_glob} on GitHub Packages", "agent", needs=("arm",)))
     publish_status(be_pub, bool(st.nuget_versions))
     if st.nuget_versions:
         be_pub.note = "newest " + newest(st.nuget_versions)
     elif st.nuget_versions is None:
         be_pub.status = "unknown"
 
-    fe_pub = add(Step("fe-published", 4, f"{lib.fe_package} from CI", "agent", needs=("arm", "npm-first")))
+    fe_pub = add(Step("fe-published", 4, f"{lib.fe_package} on GitHub Packages, from CI", "agent", needs=("arm",)))
     ci_fe = [v for v in st.fe_tags or [] if v in (st.npm_versions or [])]
     publish_status(fe_pub, bool(ci_fe))
     if ci_fe:
@@ -1300,7 +1270,7 @@ def parser():
         sp.add_argument("--description", default="", help="the GitHub repo description")
         sp.add_argument("--confirmed", default="", help="comma list: " + ",".join(CONFIRMABLE))
         sp.add_argument("--publish", action="store_true", help="open phase 4 while the Greetings sample remains")
-        sp.add_argument("--offline", action="store_true", help="skip GitHub, nuget.org and npm probes")
+        sp.add_argument("--offline", action="store_true", help="skip GitHub, GitHub Packages and image probes")
 
     sp = sub.add_parser("apply-local")
     sp.add_argument("what", choices=("catalog", "deploy"))
@@ -1347,6 +1317,11 @@ def main(argv=None):
         print(f"library.py: {error}", file=sys.stderr)
         return 1
     confirmed = [c.strip() for c in args.confirmed.split(",") if c.strip()]
+    retired = [c for c in confirmed if c in RETIRED_CONFIRMED]
+    if retired:
+        print(f"library.py: ignoring --confirmed {', '.join(retired)}: retired, GitHub Packages needs no registry "
+              "policy (the developer arms publish with the PUBLISH_PACKAGES variable)", file=sys.stderr)
+        confirmed = [c for c in confirmed if c not in RETIRED_CONFIRMED]
     unknown = [c for c in confirmed if c not in CONFIRMABLE]
     if unknown:
         print(f"library.py: --confirmed takes {', '.join(CONFIRMABLE)}, not {', '.join(unknown)}", file=sys.stderr)
