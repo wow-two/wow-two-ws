@@ -50,7 +50,7 @@ REGISTRY_GEN = "scripts/gen-repo-registry.py"
 DEFAULT_ORG = "wow-two-sdk-beta"
 ACCOUNT = "sulton-max"                          # personal git rule: every folder outside the EPAM ones
 EXPECTED_EMAIL = "sultonbek.rakhimov@gmail.com"  # the commit identity those folders resolve to
-PARTS = ("Abstractions", "Module", "Client", "Testing")
+PARTS = ("Domain", "Abstractions", "Module", "Client", "Testing")
 FIRST_FE_VERSION = "0.0.1"
 NPM_TRUST_MIN = (11, 15, 0)
 TOOLS = ("git", "gh", "dotnet", "node", "pnpm", "npm")
@@ -130,7 +130,7 @@ class Library:
 
     @property
     def fe_package(self):
-        return f"@wow-two-beta/fe-{self.slug}"
+        return f"@wod-sdk-beta/fe-{self.slug}"
 
     @property
     def fe_dir(self):
@@ -138,11 +138,11 @@ class Library:
 
     @property
     def nuget_ids(self):
-        return [f"WoW2.Sdk.Beta.Be.{self.brand}.{part}" for part in PARTS]
+        return [f"WoD.Sdk.Beta.Be.{self.brand}.{part}" for part in PARTS]
 
     @property
     def nuget_glob(self):
-        return f"WoW2.Sdk.Beta.Be.{self.brand}.*"
+        return f"WoD.Sdk.Beta.Be.{self.brand}.*"
 
     @property
     def image_path(self):
@@ -395,7 +395,7 @@ def find_consumers(lib):
     """Every pin on this domain's family or npm package outside its own repo, under the workbench."""
     pins = []
     prop = re.compile(rf"<{re.escape(lib.pin_property)}>([^<]+)</{re.escape(lib.pin_property)}>")
-    literal = re.compile(rf'<PackageVersion\s+Include="(WoW2\.Sdk\.Beta\.Be\.{re.escape(lib.brand)}\.[A-Za-z0-9.]+)"'
+    literal = re.compile(rf'<PackageVersion\s+Include="(WoD\.Sdk\.Beta\.Be\.{re.escape(lib.brand)}\.[A-Za-z0-9.]+)"'
                          rf'\s+Version="([^"$]+)"')
     npm = re.compile(rf'"({re.escape(lib.fe_package)})"\s*:\s*"([^"]+)"')
     own = lib.path.resolve()

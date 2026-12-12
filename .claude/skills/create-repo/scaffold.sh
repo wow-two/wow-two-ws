@@ -29,7 +29,7 @@
 #   SLUG          the code-dir prefix and fe package suffix; defaults to the repo name's last dot-segment
 #   PRODUCT       the lowercase product/service/catalog slug; defaults to the lowercased Brand
 #   CORE_VERSION  domain: the be sdk pin written to BackendSdkVersion (default: the template's)
-#   FE_VERSION    domain: the exact @wow-two-beta/fe pin and the fe package's peer floor (default: the template's);
+#   FE_VERSION    domain: the exact @wod-sdk-beta/fe pin and the fe package's peer floor (default: the template's);
 #                 a change refreshes pnpm-lock.yaml (network)
 #   SCRATCH=1     scaffold into a temp dir (SCRATCH_DIR, else mktemp): no ports.md row, no active.sh row, no git init —
 #                 a template check leaves nothing in the workbench to remove
@@ -346,11 +346,11 @@ fi
 
 # ---- 3b. domain pins: core and the fe sdk ----
 # CORE_VERSION rewrites the BackendSdkVersion pin (each package's nuspec floor). FE_VERSION rewrites the exact
-# @wow-two-beta/fe pin of every workspace manifest and the fe package's peer floor (>=FE_VERSION <0.1.0), then
+# @wod-sdk-beta/fe pin of every workspace manifest and the fe package's peer floor (>=FE_VERSION <0.1.0), then
 # refreshes the lockfile, since a frozen install would refuse the changed manifests.
 if [ "$SHAPE" = domain ]; then
   TPL_CORE="$(sed -n 's|.*<BackendSdkVersion>\(.*\)</BackendSdkVersion>.*|\1|p' "$BE_DIR/Directory.Packages.props")"
-  TPL_FE="$(node -p "require(process.argv[1]).dependencies['@wow-two-beta/fe']" "$FE_DIR/apps/web/package.json")"
+  TPL_FE="$(node -p "require(process.argv[1]).dependencies['@wod-sdk-beta/fe']" "$FE_DIR/apps/web/package.json")"
   CORE_VERSION="${CORE_VERSION:-$TPL_CORE}"
   FE_VERSION="${FE_VERSION:-$TPL_FE}"
   if [ "$CORE_VERSION" != "$TPL_CORE" ]; then
@@ -360,8 +360,8 @@ if [ "$SHAPE" = domain ]; then
   if [ "$FE_VERSION" != "$TPL_FE" ]; then
     while IFS= read -r -d '' f; do
       LC_ALL=C sed -i '' \
-        -e "s|\"@wow-two-beta/fe\": \"$TPL_FE\"|\"@wow-two-beta/fe\": \"$FE_VERSION\"|g" \
-        -e "s|\"@wow-two-beta/fe\": \">=$TPL_FE <0.1.0\"|\"@wow-two-beta/fe\": \">=$FE_VERSION <0.1.0\"|g" \
+        -e "s|\"@wod-sdk-beta/fe\": \"$TPL_FE\"|\"@wod-sdk-beta/fe\": \"$FE_VERSION\"|g" \
+        -e "s|\"@wod-sdk-beta/fe\": \">=$TPL_FE <0.1.0\"|\"@wod-sdk-beta/fe\": \">=$FE_VERSION <0.1.0\"|g" \
         "$f"
     done < <(find "$FE_DIR" -name package.json -not -path '*/node_modules/*' -print0)
     (cd "$FE_DIR" && pnpm install --lockfile-only --silent)
@@ -412,8 +412,8 @@ fi
 
 # ---- summary for the skill driver ----
 if [ "$SHAPE" = domain ]; then
-  BE_SHAPE="$BRAND.BackendServices.slnx: packages/{Abstractions,Module,Client,Testing} (WoW2.Sdk.Beta.Be.$BRAND.*) + service/$BRAND.Api + tests/$BRAND.Tests.{Unit,Integration,E2E,Conformance,Migrations}"
-  FE_SHAPE="pnpm workspace: packages/fe-$REPO_SLUG (@wow-two-beta/fe-$REPO_SLUG) + apps/web (hosted pages + console)"
+  BE_SHAPE="$BRAND.BackendServices.slnx: packages/{Domain,Abstractions,Module,Client,Testing} (WoD.Sdk.Beta.Be.$BRAND.*) + service/$BRAND.Api + tests/$BRAND.Tests.{Unit,Integration,E2E,Conformance,Migrations}"
+  FE_SHAPE="pnpm workspace: packages/fe-$REPO_SLUG (@wod-sdk-beta/fe-$REPO_SLUG) + apps/web (hosted pages + console)"
 else
   BE_SHAPE="$BRAND.BackendServices.slnx + $BRAND.{Api,Application,Domain,Infrastructure,Persistence} + tests/$BRAND.Tests.{Unit,E2E,Migrations}"
   FE_SHAPE="pnpm workspace; Vue app in apps/web; single-host deployment"
